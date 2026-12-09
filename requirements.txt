@@ -1,0 +1,8 @@
+# Core dependencies for ESP32 CSI Sense
+# Note: collect_data.py (HTTP server & 2D web dashboard) uses only the Python standard library.
+# Note: esp32_csi_dashboard.py also requires tkinter (included with standard Windows/macOS Python installers;
+#       on Debian/Ubuntu install via: sudo apt-get install python3-tk).
+
+numpy>=1.24.0
+pyserial>=3.5
+matplotlib>=3.7.0
