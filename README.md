@@ -4,39 +4,28 @@
 [![Hardware](https://img.shields.io/badge/Hardware-ESP32%20Wi--Fi%20CSI-E7352C?logo=espressif&logoColor=white)](https://www.espressif.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A Python toolkit for **Wi-Fi Channel State Information (CSI)** human presence detection, motion visualization, multi-node spatial tracking, and CSI amplitude feature dataset analysis using ESP32 microcontrollers.
+A Python toolkit for **Wi-Fi Channel State Information (CSI)** indoor presence detection, motion sensing, multi-node aggregation, and CSI feature collection using ESP32 microcontrollers.
+
+> **Important Technical Scope:**
+> - This repository currently contains **host-side Python applications and a legacy CSV sample** (`csi_dataset.csv`). **ESP32 firmware source code (`.c` / `.ino`) is not yet included in this repository**; the Python tools are built to parse both custom `CSI,...` lines and standard Espressif `esp-csi` (`CSI_DATA,...`) serial output.
+> - Detection uses **calibrated statistical baselines** (median + MAD noise floor + sliding-window temporal standard deviation), **not** a trained AI/ML model.
+> - Single-node serial scripts (`esp32_csi_dashboard.py`, `csi_visualizer.py`) detect **room state only** (no X/Y localization). In `collect_data.py`, demo mode displays simulated targets, and live mode uses a coarse signal-weighted anchor heuristic rather than calibrated ToF/AoA localization.
 
 ---
 
-## Table of Contents
+## Feature Status Matrix
 
-- [Overview](#overview)
-- [Repository Structure](#repository-structure)
-- [System Architecture](#system-architecture)
-- [Prerequisites & Hardware Setup](#prerequisites--hardware-setup)
-- [Installation](#installation)
-- [Usage](#usage)
-  - [1. 3D Serial Sensing Dashboard (`esp32_csi_dashboard.py`)](#1-3d-serial-sensing-dashboard-esp32_csi_dashboardpy)
-  - [2. 2D Serial Amplitude Visualizer (`csi_visualizer.py`)](#2-2d-serial-amplitude-visualizer-csi_visualizerpy)
-  - [3. Multi-Person Web Tracker & HTTP Server (`collect_data.py`)](#3-multi-person-web-tracker--http-server-collect_datapy)
-  - [4. Windows Launcher (`CSI_Sense_Launcher.bat`)](#4-windows-launcher-csi_sense_launcherbat)
-- [Configuration Reference](#configuration-reference)
-- [HTTP API Summary](#http-api-summary)
-- [Dataset (`csi_dataset.csv`)](#dataset-csi_datasetcsv)
-- [Documentation](#documentation)
-- [Contributing](#contributing)
-- [License](#license)
-
----
-
-## Overview
-
-Wi-Fi signals distort subtly when people enter or move through a room. By reading I/Q Channel State Information (CSI) subcarriers from ESP32 nodes, this project provides three complementary tools and a labeled CSV feature dataset:
-
-1. **Live 3D Sensing Dashboard (`esp32_csi_dashboard.py`)** — A Tkinter + Matplotlib 3D desktop GUI that streams real-time serial CSI packets from an ESP32, calibrates an empty-room baseline, and classifies the environment as `CALIBRATING`, `AREA EMPTY`, `PERSON PRESENT`, or `PERSON MOVING`.
-2. **2D CSI Amplitude Visualizer (`csi_visualizer.py`)** — A lightweight Matplotlib live waveform plot and terminal readout for tuning presence thresholds and inspecting raw CSI amplitude stability.
-3. **Multi-Person Web Tracker (`collect_data.py`)** — A zero-dependency Python HTTP server (`http://localhost:5000`) with a live 2D room map UI, 3-node ESP32 coordinate clustering, a `/api/csi` ingestion endpoint, and a built-in 3-person demo simulation mode.
-4. **CSI Feature Dataset (`csi_dataset.csv`)** — 1,500 labeled CSI amplitude summary records (`mean`, `std`, `median`, `max`, `min`, `label`) across 3 numeric classes (`0`, `1`, `2`) ready for machine learning experiments.
+| Component / Capability | Status | Notes |
+| --- | --- | --- |
+| `CSI,` & `CSI_DATA,` serial parser + `first_word_invalid` & null-subcarrier filtering | **Implemented and tested (unit tests)** | Verified with synthetic frames in `tests/test_csi_sense.py`; not yet tested on physical ESP32 hardware |
+| Calibrated 4-state detector (`CALIBRATING`, `AREA EMPTY`, `STATIONARY PRESENCE`, `PERSON MOVING`) | **Implemented and tested (unit tests)** | Median + MAD noise floor + sliding-window std; requires hardware threshold validation |
+| 3D Tkinter desktop dashboard (`esp32_csi_dashboard.py`) | **Implemented but not hardware-tested** | Live metrics, COM port selector, and safe thread reconnect fixed; symbolic link-zone indicator only |
+| 2D Matplotlib serial visualizer (`csi_visualizer.py`) | **Implemented but not hardware-tested** | Throttled 10 Hz redraws + CLI flags; no hardware test performed in this environment |
+| Multi-node HTTP server & 2D room UI (`collect_data.py`) | **Implemented and tested (unit tests)** | Thread-safe snapshots, XSS-safe DOM, localhost default, `/api/csi` validation, demo/live toggle |
+| Reproducible CSV logger & HTTP bridge (`record_csi_dataset.py`) | **Implemented but not hardware-tested** | Logs timestamps, `session_id`, RF metadata, non-zero subcarrier stats, and forwards to `/api/csi` |
+| Linear phase sanitization (`phase_std` in `csi_processing.py`) | **Experimental** | Linear CFO/SFO slope removal across subcarriers; unverified on real ESP32 packets |
+| Multi-node 2D proximity centroid (`estimate_position` in `collect_data.py`) | **Experimental** | Coarse anchor-weighted centroid when 2+ nodes report activity; not calibrated indoor localization |
+| ESP32 firmware (`esp-csi` / Arduino) & ML classifier training pipeline | **Planned** | Next stage after collecting multi-session labeled hardware data |
 
 ---
 
@@ -46,22 +35,26 @@ Wi-Fi signals distort subtly when people enter or move through a room. By readin
 ESP32_CSI/
 ├── .github/
 │   └── ISSUE_TEMPLATE/
-│       ├── bug_report.md          # GitHub bug report template
-│       └── feature_request.md     # GitHub feature request template
+│       ├── bug_report.md
+│       └── feature_request.md
 ├── docs/
-│   ├── API.md                     # HTTP API & Serial CSI packet specification
-│   ├── ARCHITECTURE.md            # Signal processing, calibration & clustering details
-│   └── DATASET.md                 # Feature schema & ML starter examples
+│   ├── API.md                     # HTTP REST API & Serial CSI/CSI_DATA protocol
+│   ├── ARCHITECTURE.md            # Signal processing, calibration & multi-node design
+│   └── DATASET.md                 # csi_dataset.csv audit findings & ML requirements
+├── tests/
+│   └── test_csi_sense.py          # Non-hardware unit & HTTP API integration tests
 ├── .gitattributes                 # Line-ending normalization rules
 ├── .gitignore                     # Python, venv, IDE, and OS ignore rules
 ├── CONTRIBUTING.md                # Contributor workflow & testing guide
-├── CSI_Sense_Launcher.bat         # Windows batch launcher
+├── CSI_Sense_Launcher.bat         # Portable Windows launcher (%~dp0)
 ├── LICENSE                        # MIT License
 ├── README.md                      # Project documentation
-├── collect_data.py                # Multi-person HTTP tracker, REST API & 2D Web UI
-├── csi_dataset.csv                # 1,500-row labeled CSI amplitude feature dataset
-├── csi_visualizer.py              # Real-time 2D Matplotlib serial CSI plotter
-├── esp32_csi_dashboard.py         # Cyberpunk-themed Tkinter 3D CSI desktop dashboard
+├── collect_data.py                # Multi-node HTTP server, REST API & 2D Web Dashboard
+├── csi_dataset.csv                # Legacy 1,500-row CSV (see docs/DATASET.md audit)
+├── csi_processing.py              # Shared CSI parser, noise estimation & 4-state detector
+├── csi_visualizer.py              # 2D Matplotlib serial CSI amplitude & state plotter
+├── esp32_csi_dashboard.py         # Tkinter 3D serial sensing dashboard
+├── record_csi_dataset.py          # Reproducible serial-to-CSV logger & HTTP bridge
 └── requirements.txt               # Python package dependencies
 ```
 
@@ -71,35 +64,43 @@ ESP32_CSI/
 
 ```mermaid
 flowchart LR
-    subgraph Serial_Mode["Serial Sensing Mode (Single ESP32)"]
-        ESP["ESP32 over USB Serial\n(115200 baud, CSI,... lines)"]
-        ESP --> VIZ["csi_visualizer.py\n2D Plot + EMA Presence Score"]
-        ESP --> D3D["esp32_csi_dashboard.py\n3D Tkinter + Matplotlib GUI"]
+    subgraph Serial_Mode["Serial Sensing Mode (Single ESP32 via USB)"]
+        ESP["ESP32 Receiver\n(115200 baud, CSI,... or CSI_DATA,...)"]
+        ESP --> PARSE["csi_processing.py\nParser + Null Subcarrier Filter + MAD Calibrator"]
+        PARSE --> VIZ["csi_visualizer.py\n2D Plotter"]
+        PARSE --> D3D["esp32_csi_dashboard.py\n3D Tkinter GUI"]
+        PARSE --> REC["record_csi_dataset.py\nCSV Logger + HTTP Bridge"]
     end
 
-    subgraph Network_Mode["Multi-Node Tracking Mode (3 ESP32 Anchors)"]
-        N1["ESP32-1 (0.5m, 0.5m)"] -->|POST /api/csi| SRV["collect_data.py\nThreadingHTTPServer :5000"]
-        N2["ESP32-2 (7.5m, 0.5m)"] -->|POST /api/csi| SRV
-        N3["ESP32-3 (4.0m, 5.5m)"] -->|POST /api/csi| SRV
-        DEMO["Built-in Demo Simulator\n(3 simulated movers)"] -.-> SRV
-        SRV -->|GET / & GET /api/status| WEB["Browser 2D Room Map\n(http://localhost:5000)"]
+    subgraph Network_Mode["Multi-Node Aggregation Mode (Up to 3 ESP32 Anchors)"]
+        REC -->|POST /api/csi| SRV["collect_data.py\n127.0.0.1:5000 (or --host 0.0.0.0)"]
+        N2["ESP32-2 / Bridge"] -->|POST /api/csi| SRV
+        N3["ESP32-3 / Bridge"] -->|POST /api/csi| SRV
+        DEMO["Demo Simulator\n(explicitly badged)"] -.-> SRV
+        SRV -->|GET / & GET /api/status| WEB["Browser 2D Room Map\n(http://127.0.0.1:5000)"]
     end
 ```
 
 ---
 
-## Prerequisites & Hardware Setup
+## Hardware Requirements & Firmware Expectations
 
-- **Python:** 3.9 or higher recommended
-- **Hardware (for live serial/network sensing):**
-  - 1× ESP32 board connected via USB (for `esp32_csi_dashboard.py` or `csi_visualizer.py`), **or**
-  - Up to 3× ESP32 nodes posting JSON telemetry to `collect_data.py` (demo mode works without hardware).
-- **Expected Serial Output Format (for `esp32_csi_dashboard.py` & `csi_visualizer.py`):**
-  Lines sent at `115200` baud starting with `CSI,`, followed by an initial integer value and interleaved `I, Q` integer pairs:
+### Hardware
+- **1× to 3× ESP32 boards** (e.g., ESP32-WROOM-32, ESP32-S3, or ESP32-C3 with USB-to-UART bridge)
+- **1× 2.4 GHz Wi-Fi Access Point / Router** (or ESP32 transmitter) generating steady beacon/ping/UDP traffic
+- **USB data cables** connected to host PC (default `115200` baud; check Windows Device Manager for `COMx`)
 
-  ```text
-  CSI,<meta_or_len>,<I0>,<Q0>,<I1>,<Q1>,...
-  ```
+### Wiring & Setup
+- No external GPIO wiring is required for standard CSI reception over Wi-Fi — only USB power/serial to the host PC.
+- Place the router/transmitter and ESP32 receiver **2 m to 6 m apart** with a clear line-of-sight across the monitored zone.
+- Keep nodes mounted rigidly (vibration or moving antennas alters CSI baselines).
+
+### Compatible Firmware Output
+This repository does not ship C firmware binaries yet. Flash either:
+- **Espressif official [`espressif/esp-csi`](https://github.com/espressif/esp-csi)** (`examples/get-started/csi_recv` or `csi_recv_router`), which outputs standard `CSI_DATA,...` lines, **or**
+- A custom ESP-IDF / Arduino `esp_wifi_set_csi_rx_cb()` sketch emitting `CSI,<len>,<i0>,<q0>,...` lines at `115200` baud.
+
+See [docs/API.md](docs/API.md) for the exact field specification.
 
 ---
 
@@ -112,7 +113,7 @@ flowchart LR
    cd ESP32-CSI-Sense
    ```
 
-2. **Create and activate a virtual environment (recommended):**
+2. **Create and activate a virtual environment:**
 
    - **Windows (PowerShell):**
      ```powershell
@@ -131,118 +132,84 @@ flowchart LR
    pip install -r requirements.txt
    ```
 
-   > **Note (Linux):** `esp32_csi_dashboard.py` uses `tkinter`. On Debian/Ubuntu, install it if missing with `sudo apt-get install python3-tk`.
+   > **Linux note:** `esp32_csi_dashboard.py` requires `tkinter` (`sudo apt-get install python3-tk` on Debian/Ubuntu).
 
 ---
 
 ## Usage
 
-### 1. 3D Serial Sensing Dashboard (`esp32_csi_dashboard.py`)
+### 1. Calibration Procedure (Required Before Detection)
+1. Ensure **nobody is inside the sensing area** (and pets/fans near the direct path are minimized).
+2. Start `esp32_csi_dashboard.py` or `csi_visualizer.py`.
+3. Calibration begins automatically **once the first valid CSI packet arrives** and runs for the configured duration (`10s` in 3D dashboard, `15s` in 2D visualizer) and at least `15` packets.
+4. Wait until status leaves `CALIBRATING` before entering the room.
 
-Connect your ESP32 via USB, verify the COM port (`COM3` by default, or `/dev/ttyUSB0` on Linux), and launch:
+### 2. 3D Serial Sensing Dashboard (`esp32_csi_dashboard.py`)
 
 ```bash
-python esp32_csi_dashboard.py
+python esp32_csi_dashboard.py --port COM3
 ```
 
-- Keep the sensing area empty during the initial **10-second calibration** window (`CALIBRATION_SECONDS = 10`).
-- Once calibrated, the 3D scene displays expanding signal ripples from the ESP32 node and renders a 3D person indicator when presence or movement exceeds the configured thresholds.
-- Click **REFRESH SYSTEM** in the top bar to reset calibration and reconnect the serial port.
+- Select or switch COM ports directly in the top bar dropdown, or pass `--port`, `--baud`, `--calibration`, `--presence-threshold`, `--movement-threshold`.
+- Displays live median amplitude, calibrated MAD noise floor, temporal motion std, confidence, and packet/outlier counts.
 
-### 2. 2D Serial Amplitude Visualizer (`csi_visualizer.py`)
+### 3. 2D Serial Amplitude Visualizer (`csi_visualizer.py`)
 
 ```bash
-python csi_visualizer.py
+python csi_visualizer.py --port COM3 --calibration 15
 ```
 
-- Connects to `COM3` at `115200` baud.
-- Calibrates over **15 seconds** (`CALIBRATION_TIME = 15`), printing the median baseline and natural noise floor.
-- Plots the last 400 CSI packet amplitudes in real time while printing `Signal`, `Difference`, `Score`, and `AREA EMPTY` / `PERSON PRESENT` in the terminal.
+- Plots the last 400 non-zero CSI packet amplitudes at ~10 Hz while draining serial input at full speed.
+- Pass `--fixed-thresholds` if you want to disable MAD noise-floor adaptation.
 
-### 3. Multi-Person Web Tracker & HTTP Server (`collect_data.py`)
-
-> **Note:** Despite its filename, `collect_data.py` is the **CSI Sense Multi-Person Tracker** HTTP server and browser dashboard (no external packages required).
+### 4. Multi-Node Web Server & 2D Room UI (`collect_data.py`)
 
 ```bash
+# Localhost only (safe default, demo simulation ON)
 python collect_data.py
+
+# Live hardware mode accessible to LAN ESP32 nodes
+python collect_data.py --host 0.0.0.0 --no-demo
 ```
 
-Then open **http://localhost:5000** in your browser.
+Open **http://127.0.0.1:5000** in your browser. Use the header button (or `POST /api/demo`) to toggle between **Simulated Demo Data** and **Live Hardware Mode**.
 
-- Starts with **Demo Mode ON** (`system_data["demo"] = True`), simulating 3 people moving inside an `8.0m × 6.0m` room monitored by `ESP32-1`, `ESP32-2`, and `ESP32-3`.
-- To feed real ESP32 measurements, disable demo mode via `POST /api/demo` and stream node observations to `POST /api/csi`. See [docs/API.md](docs/API.md).
+### 5. Recording Structured Datasets & Bridging Serial Nodes (`record_csi_dataset.py`)
 
-### 4. Windows Launcher (`CSI_Sense_Launcher.bat`)
-
-Double-click `CSI_Sense_Launcher.bat` on Windows to launch the system:
-
-```bat
-start "" http://localhost:5000
-python esp32_csi_dashboard.py
+```bash
+python record_csi_dataset.py --port COM3 --node-id ESP32-1 --label empty --duration 60 --out session1.csv --server http://127.0.0.1:5000
 ```
 
-> **Tip:** `CSI_Sense_Launcher.bat` changes directory to `C:\ESP32_CSI`, opens `http://localhost:5000`, and starts `esp32_csi_dashboard.py`. If you also want the web UI at `http://localhost:5000` active, run `python collect_data.py` in a separate terminal (or adjust the batch file to launch `collect_data.py` alongside the 3D dashboard).
+### 6. Windows Launcher (`CSI_Sense_Launcher.bat`)
+
+Double-click `CSI_Sense_Launcher.bat` from any directory. It resolves its own directory (`%~dp0`), uses `.venv\Scripts\python.exe` if present, starts `collect_data.py`, opens `http://127.0.0.1:5000`, and launches `esp32_csi_dashboard.py`.
 
 ---
 
-## Configuration Reference
+## Running Unit Tests
 
-| Script | Constant | Default | Description |
-| --- | --- | --- | --- |
-| `esp32_csi_dashboard.py` | `COM_PORT` | `"COM3"` | Serial port of the ESP32 receiver |
-| `esp32_csi_dashboard.py` | `BAUD_RATE` | `115200` | Serial baud rate |
-| `esp32_csi_dashboard.py` | `CALIBRATION_SECONDS` | `10` | Empty-room baseline collection window (s) |
-| `esp32_csi_dashboard.py` | `WINDOW_SIZE` | `20` | Rolling sample window size |
-| `esp32_csi_dashboard.py` | `PRESENCE_THRESHOLD` | `2.5` | Deviation threshold for `PERSON PRESENT` |
-| `esp32_csi_dashboard.py` | `MOVEMENT_THRESHOLD` | `5.0` | Deviation threshold for `PERSON MOVING` |
-| `csi_visualizer.py` | `COM_PORT` | `"COM3"` | Serial port of the ESP32 receiver |
-| `csi_visualizer.py` | `CALIBRATION_TIME` | `15` | Baseline calibration duration (s) |
-| `csi_visualizer.py` | `PRESENCE_THRESHOLD` | `5.0` | Smoothed score threshold for presence |
-| `csi_visualizer.py` | `GRAPH_POINTS` | `400` | Number of packets shown on the 2D plot |
-| `collect_data.py` | `HOST` / `PORT` | `"0.0.0.0"` / `5000` | HTTP server bind address and port |
-| `collect_data.py` | `ROOM_WIDTH` / `ROOM_HEIGHT` | `8.0` / `6.0` | Tracking room dimensions in meters |
-| `collect_data.py` | `CLUSTER_DISTANCE` | `1.25` | Spatial clustering radius in meters |
-| `collect_data.py` | `MAX_PEOPLE` | `10` | Maximum tracked targets returned |
+Run the software test suite (no ESP32 hardware required):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
-## HTTP API Summary
+## Known Limitations
 
-Served by `collect_data.py` on port `5000`:
-
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `GET` | `/` | Serves the 2D CSI Sense HTML/JS room dashboard |
-| `GET` | `/api/status` | Returns tracked `people`, `nodes`, `room` dimensions, and `timestamp` |
-| `POST` | `/api/csi` | Ingests a JSON observation `{ "node", "signal", "activity", "x", "y" }` |
-| `POST` | `/api/demo` | Enables or disables demo simulation `{ "enabled": true \| false }` |
-
-Full payload examples and curl/PowerShell commands are in [docs/API.md](docs/API.md).
+1. **No physical hardware validation yet in this repo:** Serial parsers and signal thresholds have been unit-tested against synthetic packets, not measured across a physical ESP32 link in this audit.
+2. **No true indoor 2D localization:** A single link only detects room-level presence/motion. `collect_data.py` falls back to a coarse signal-weighted anchor centroid when 2+ nodes lack explicit coordinates; multipath and body shadowing prevent meter-accurate tracking without calibrated ranging/fingerprinting.
+3. **Environmental drift on stationary presence:** Slow changes (opening doors, moving furniture, Wi-Fi router AGC shifts) alter CSI amplitude baseline and can trigger false `STATIONARY PRESENCE` until recalibrated.
+4. **Legacy `csi_dataset.csv` limitations:** Contains single-packet aggregate features without timestamps/session IDs and includes `0.0` null subcarriers (`min = 0.0` in all 1,500 rows). See [docs/DATASET.md](docs/DATASET.md).
 
 ---
 
-## Dataset (`csi_dataset.csv`)
+## Roadmap
 
-- **Rows:** 1,500 labeled samples (`1,501` lines including header)
-- **Columns:** `mean`, `std`, `median`, `max`, `min`, `label`
-- **Labels:** 3 numeric classes (`0`, `1`, `2`), arranged in contiguous 500-row blocks in the CSV.
-
-See [docs/DATASET.md](docs/DATASET.md) for feature details and sample loading code.
-
----
-
-## Documentation
-
-- [docs/API.md](docs/API.md) — HTTP REST endpoints and Serial `CSI,...` frame specification
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Signal processing, calibration math, and multi-node clustering
-- [docs/DATASET.md](docs/DATASET.md) — Dataset structure and ML usage guide
-- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute and test changes
-
----
-
-## Contributing
-
-Contributions, bug reports, and feature requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+1. **Stage 1 (Next):** Add an `esp-csi` compatible ESP32 firmware directory (`firmware/`) and perform physical empty/stationary/moving hardware validation at `115200` baud.
+2. **Stage 2:** Collect multi-session, multi-day datasets using `record_csi_dataset.py` across distinct rooms and evaluate models with **session-grouped cross-validation**.
+3. **Stage 3:** Deploy 3 synchronized ESP32 nodes streaming via `record_csi_dataset.py` (or direct HTTP/UDP) and benchmark calibrated RSSI/CSI fingerprinting vs proximity heuristics.
 
 ---
 

@@ -1,66 +1,29 @@
-# Dataset Documentation (`csi_dataset.csv`)
+# Dataset Audit & ML Guide (`csi_dataset.csv`)
 
-`csi_dataset.csv` contains pre-extracted Channel State Information (CSI) amplitude summary features stored in standard comma-separated format.
+## 1. Empirical Audit of `csi_dataset.csv`
 
----
+Direct inspection of all `1,500` rows (`1,501` lines including header) in `csi_dataset.csv` shows:
 
-## Schema
+- **Columns:** `mean`, `std`, `median`, `max`, `min`, `label`
+- **Row integrity:** `0` malformed rows, `0` `NaN`/`Inf` values, `0` exact duplicate rows, `0` cross-class conflicting feature vectors.
+- **Class balance:** Exactly `500` rows each for `label = 0`, `label = 1`, `label = 2`, stored in three contiguous 500-row blocks (`rows 2–501`, `502–1001`, `1002–1501`).
 
-- **Total Data Rows:** `1,500` (`1,501` lines including header)
-- **File Size:** ~113.8 KB
+### Critical Technical Findings
 
-| Column | Type | Description |
+| Issue | Observed Evidence | Impact on ML |
 | --- | --- | --- |
-| `mean` | `float` | Mean subcarrier amplitude for the CSI frame |
-| `std` | `float` | Standard deviation of subcarrier amplitudes |
-| `median` | `float` | Median subcarrier amplitude |
-| `max` | `float` | Maximum subcarrier amplitude |
-| `min` | `float` | Minimum subcarrier amplitude |
-| `label` | `int` | Target class label (`0`, `1`, or `2`) |
+| **`min` column is constant `0.0`** | `min = 0.0`, `max = 0.0`, `std = 0.0` across all 1,500 rows | Null/guard subcarriers `(0, 0)` were not filtered before feature extraction; `min` has zero predictive information and `mean`/`std`/`median` are biased downward |
+| **Heavy class overlap on single-packet features** | Class `0` mean `22.54±4.34`; Class `1` mean `20.94±4.63`; Class `2` mean `21.54±3.80` | Individual packets alone do not separate states cleanly; temporal window features (e.g., rolling variance over 1–2 seconds) are missing |
+| **Missing provenance & metadata** | No `timestamp`, `session_id`, `node_id`, `rssi`, `channel`, or documented label definitions (`0`/`1`/`2`) | Ground truth is unverified; random 80/20 splits risk **temporal autocorrelation leakage** because each class is one contiguous 500-row block |
 
-### Class Layout in `csi_dataset.csv`
-
-The rows are stored in three contiguous 500-row blocks:
-- Lines `2–501` (`500` rows): `label = 0`
-- Lines `502–1001` (`500` rows): `label = 1`
-- Lines `1002–1501` (`500` rows): `label = 2`
-
-> **Note:** Because the dataset is ordered by class label, always **shuffle** or use **stratified splits** (e.g., `train_test_split(..., stratify=y, random_state=42)`) before training or evaluating machine learning models.
+> **Conclusion:** `csi_dataset.csv` is useful as a small legacy sample for exploratory analysis, **not** sufficient on its own to train or claim a generalizable indoor human-sensing classifier.
 
 ---
 
-## Quick Start in Python
+## 2. Requirements for Reliable ML Collection (`record_csi_dataset.py`)
 
-### Standard Library (`csv`)
+Use `record_csi_dataset.py` to collect a rigorous replacement dataset:
 
-```python
-import csv
-from collections import Counter
-
-with open("csi_dataset.csv", newline="", encoding="utf-8") as f:
-    rows = list(csv.DictReader(f))
-
-print("Total rows:", len(rows))
-print("Class counts:", Counter(row["label"] for row in rows))
-```
-
-### Pandas & scikit-learn Example
-
-```python
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report
-
-df = pd.read_csv("csi_dataset.csv")
-X = df[["mean", "std", "median", "max", "min"]]
-y = df["label"]
-
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, stratify=y, random_state=42
-)
-
-clf = RandomForestClassifier(n_estimators=100, random_state=42)
-clf.fit(X_train, y_train)
-print(classification_report(y_test, clf.predict(X_test)))
-```
+1. **Record multiple independent sessions** per label across different days, times, and subjects (`session_id` is logged automatically).
+2. **Preserve RF & temporal features:** `record_csi_dataset.py` saves `timestamp`, `session_id`, `node_id`, `device_timestamp`, `rssi`, `noise_floor`, `channel`, `valid_subcarriers`, `amp_mean`, `amp_std`, `amp_median`, `amp_iqr`, `amp_max`, `amp_min_nonzero`, `phase_std`, `temporal_std`, and `label`.
+3. **Prevent data leakage when evaluating:** Always use `GroupKFold` / `StratifiedGroupKFold` grouped by `session_id` (never randomly shuffle adjacent packets from the same recording into both train and test sets).

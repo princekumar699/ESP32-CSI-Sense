@@ -1,23 +1,22 @@
 # API & Serial Protocol Specification
 
-This document specifies both the **HTTP REST API** exposed by `collect_data.py` and the **Serial CSI Line Protocol** consumed by `esp32_csi_dashboard.py` and `csi_visualizer.py`.
+This document specifies the **HTTP REST API** exposed by `collect_data.py` and the **Serial CSI Line Protocols** parsed by `csi_processing.py`.
 
 ---
 
 ## 1. HTTP REST API (`collect_data.py`)
 
-- **Default Base URL:** `http://localhost:5000` (`HOST = "0.0.0.0"`, `PORT = 5000`)
-- **CORS:** Responses from `send_json()` include `Access-Control-Allow-Origin: *`.
+- **Default Base URL:** `http://127.0.0.1:5000` (`HOST = "127.0.0.1"`, `PORT = 5000`; pass `--host 0.0.0.0` only when LAN ESP32 nodes must connect)
+- **CORS:** Disabled by default (same-origin); pass `--cors-origin <origin>` if cross-origin browser access is needed.
+- **Request Size Limit:** JSON `POST` bodies are capped at `65,536` bytes (`413 Payload Too Large` if exceeded, `400 Bad Request` on malformed headers/JSON).
 
 ### `GET /`
 
-Returns the embedded HTML/CSS/JavaScript 2D room tracking dashboard (`text/html`).
-
----
+Serves the XSS-safe HTML/CSS/JavaScript 2D room view (`text/html; charset=utf-8`).
 
 ### `GET /api/status`
 
-Returns the current room configuration, anchor node states, and clustered tracked people.
+Expires stale observations (`> 2.0s` old), marks nodes offline after `5.0s` without packets, and returns a thread-safe snapshot.
 
 **Example Response (`200 OK`):**
 
@@ -30,7 +29,8 @@ Returns the current room configuration, anchor node states, and clustered tracke
       "y": 2.08,
       "activity": 27.45,
       "samples": 3,
-      "status": "MOVING"
+      "status": "MOVING",
+      "source": "demo_simulation"
     }
   ],
   "nodes": {
@@ -40,112 +40,69 @@ Returns the current room configuration, anchor node states, and clustered tracke
       "signal": -44.2,
       "activity": 28.1,
       "connected": true,
-      "last_seen": 1787228000.12
-    },
-    "ESP32-2": {
-      "x": 7.5,
-      "y": 0.5,
-      "signal": -58.9,
-      "activity": 22.4,
-      "connected": true,
-      "last_seen": 1787228000.12
-    },
-    "ESP32-3": {
-      "x": 4.0,
-      "y": 5.5,
-      "signal": -53.1,
-      "activity": 31.0,
-      "connected": true,
-      "last_seen": 1787228000.12
+      "last_seen": 1787228000.12,
+      "packets": 42,
+      "dropped_seq": 0,
+      "last_seq": 42,
+      "channel": 6,
+      "noise_floor": -95.0
     }
   },
-  "room": {
-    "width": 8.0,
-    "height": 6.0
-  },
+  "room": { "width": 8.0, "height": 6.0 },
+  "demo": true,
   "timestamp": 1787228000.12
 }
 ```
 
-**Person Status Rule:**
-- `"MOVING"` when `cluster["energy"] > 20`
-- `"STATIONARY"` otherwise
-
----
-
 ### `POST /api/csi`
 
-Ingests a CSI observation from one of the configured anchor nodes (`ESP32-1`, `ESP32-2`, `ESP32-3`).
+Ingests telemetry from one of the configured anchor nodes (`ESP32-1`, `ESP32-2`, `ESP32-3`).
 
 **Request Body (`application/json`):**
 
-| Field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `node` | `string` | Yes | — | Must be `"ESP32-1"`, `"ESP32-2"`, or `"ESP32-3"` |
-| `signal` | `number` | No | `-60` | Signal strength (e.g., RSSI/CSI dBm) |
-| `activity` | `number` | No | `0` | Motion/activity energy metric |
-| `x` | `number` | No | Node `x` | Estimated target X position in meters (clamped to `[0, 8.0]`) |
-| `y` | `number` | No | Node `y` | Estimated target Y position in meters (clamped to `[0, 6.0]`) |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `node` | `string` | Yes | `"ESP32-1"`, `"ESP32-2"`, or `"ESP32-3"` |
+| `signal` | `number` | No | Signal strength in dBm (default `-60.0`; must be finite) |
+| `activity` | `number` | No | Activity/motion metric `>= 0` (default `0.0`; must be finite) |
+| `x`, `y` | `number` | No | Optional coordinates in meters (clamped to `[0, 8.0]` × `[0, 6.0]`; omit if node does not localize) |
+| `seq` | `int` | No | Optional monotonic sequence counter for packet-drop detection (`dropped_seq`) |
+| `timestamp` | `number` | No | Optional sender epoch timestamp (used for sync if within ±5s of host clock) |
+| `channel` | `int` | No | Optional Wi-Fi channel |
+| `noise_floor` | `number` | No | Optional RF noise floor in dBm |
 
-**Example Request (curl):**
-
-```bash
-curl -X POST http://localhost:5000/api/csi \
-  -H "Content-Type: application/json" \
-  -d '{"node": "ESP32-1", "signal": -45, "activity": 31, "x": 2.5, "y": 3.2}'
-```
-
-**Example Request (PowerShell):**
-
-```powershell
-Invoke-RestMethod -Uri "http://localhost:5000/api/csi" `
-  -Method Post `
-  -ContentType "application/json" `
-  -Body '{"node":"ESP32-1","signal":-45,"activity":31,"x":2.5,"y":3.2}'
-```
-
-**Response (`200 OK`):**
-
-```json
-{ "success": true }
-```
-
-If `node` is unknown, returns `{ "success": false }`.
-
----
+**Responses:**
+- `200 OK`: `{"success": true}`
+- `400 Bad Request`: `{"success": false, "error": "..."}`
+- `413 Payload Too Large`: `{"success": false, "error": "..."}`
 
 ### `POST /api/demo`
 
-Enables or disables the background 3-person demo simulation (`demo_loop`).
-
-**Request Body (`application/json`):**
-
-```json
-{ "enabled": false }
-```
-
-**Response (`200 OK`):**
-
-```json
-{ "success": true, "demo": false }
-```
+Enables or disables the simulated 3-person demo loop (`{"enabled": true | false}`). Switching modes clears buffered observations so simulated and live points never mix.
 
 ---
 
-## 2. Serial CSI Line Protocol (`esp32_csi_dashboard.py` & `csi_visualizer.py`)
+## 2. Serial CSI Line Protocols (`csi_processing.py`)
 
-Both serial-based scripts open `COM_PORT` (`"COM3"` by default) at `115200` baud and parse UTF-8 newline-terminated lines matching:
+Both `esp32_csi_dashboard.py`, `csi_visualizer.py`, and `record_csi_dataset.py` use `parse_csi_line()`, which accepts:
+
+### Format A — Standard Espressif `esp-csi` (`CSI_DATA,...`)
 
 ```text
-CSI,<first_value>,<I0>,<Q0>,<I1>,<Q1>,...,<In>,<Qn>
+CSI_DATA,1,24:6f:28:aa:bb:cc,-45,11,1,7,0,1,1,0,0,0,0,-95,0,6,0,1234567,0,84,0,128,0,"[12,-4,8,15,...]"
 ```
 
-### Parsing Rules
+Preserves `rssi`, `noise_floor`, `channel`, `local_timestamp`, `len`, and `first_word_invalid`. When `first_word_invalid` is non-zero, the first 4 bytes (2 subcarrier I/Q pairs) are discarded per ESP-IDF `wifi_csi_info_t` hardware behavior.
 
-1. Lines not starting with `"CSI,"` are ignored.
-2. The `"CSI,"` prefix is stripped and remaining comma-separated tokens are parsed as integers.
-3. The first integer (`values[0]`) is skipped; `values[1:]` is paired into `(I, Q)` subcarrier components.
-4. Per-subcarrier amplitude is computed as $\sqrt{I^2 + Q^2}$.
-5. Minimum length requirements:
-   - `csi_visualizer.py`: requires at least 3 integers (`len(values) >= 3`) and at least one `(I, Q)` pair.
-   - `esp32_csi_dashboard.py`: requires at least 5 integers (`len(values) >= 5`) and at least 5 computed amplitude values (`amp.size >= 5`).
+### Format B — Legacy Custom Stream (`CSI,...`)
+
+```text
+CSI,<len_or_meta>,<v0>,<v1>,<v2>,<v3>,...
+```
+
+Optionally prefix either format with `NODE=ESP32-2;` to tag multi-node serial streams.
+
+### Subcarrier Validation Rules
+1. Interleaved integers are reshaped into `(pair_0, pair_1)` subcarrier vectors.
+2. Null/guard/zero-padded subcarriers (`amp == 0.0`) are filtered out before computing `amp_mean`, `amp_std`, `amp_median`, `amp_iqr`, `amp_max`, `amp_min`, and experimental `phase_std`.
+3. Packets with fewer than `5` valid non-zero subcarriers are rejected (`None`).

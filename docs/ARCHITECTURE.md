@@ -1,69 +1,56 @@
 # System Architecture & Signal Processing
 
-This document explains how the three Python modules process CSI data, calibrate room baselines, and track targets.
+This document explains the signal-processing math, calibration procedure, heuristic vs justified algorithms, and multi-node design.
 
 ---
 
-## 1. Serial CSI Feature Extraction
+## 1. CSI Feature Extraction (`csi_processing.py`)
 
-Both `csi_visualizer.py` and `esp32_csi_dashboard.py` extract subcarrier magnitudes from raw interleaved I/Q integer payloads:
+For each subcarrier pair $(p_0, p_1)$ after optional `first_word_invalid` removal (first 2 pairs dropped when flagged):
 
-$$A_k = \sqrt{I_k^2 + Q_k^2}$$
+$$A_k = \sqrt{p_{0,k}^2 + p_{1,k}^2}$$
 
-- **`csi_visualizer.py` (`process_csi`)** summarizes each packet by its **mean amplitude** across all `(I, Q)` pairs.
-- **`esp32_csi_dashboard.py` (`parse_csi_line`)** summarizes each packet by both **median amplitude** (`"median"`) and **standard deviation** (`"std"`), using the median for robust presence/movement detection.
+Subcarriers with $A_k = 0$ (DC null and guard subcarriers) are masked out before computing summary statistics (`amp_mean`, `amp_median`, `amp_std`, `amp_iqr`, `amp_max`, `amp_min`).
 
----
-
-## 2. Empty-Room Calibration & Classification
-
-### 2D Visualizer (`csi_visualizer.py`)
-
-1. **Calibration (`CALIBRATION_TIME = 15` s):**
-   - Collects packet mean amplitudes into `baseline_values`.
-   - Computes `baseline = np.median(baseline_values)`.
-   - Estimates the natural noise floor using median absolute deviation: `noise = np.median(np.abs(baseline_values - baseline))`.
-2. **Exponential Moving Average (EMA):**
-   - `difference = abs(amplitude - baseline)`
-   - `presence_score = 0.9 * presence_score + 0.1 * difference`
-3. **Decision:**
-   - `PERSON PRESENT` if `presence_score > PRESENCE_THRESHOLD` (`5.0`), otherwise `AREA EMPTY`.
-
-### 3D Tkinter Dashboard (`esp32_csi_dashboard.py`)
-
-1. **Threading Model:**
-   - `SerialReader` (`threading.Thread`, daemon) reads serial lines and pushes `("connected", None)`, `("csi", sample)`, `("error", msg)`, or `("disconnected", None)` events into a `queue.Queue`.
-   - The Tkinter main loop drains the queue every `50 ms` (`process_queue`) and redraws the 3D Matplotlib scene every `120 ms` (`update_3d`).
-2. **Calibration (`CALIBRATION_SECONDS = 10` s):**
-   - Collects median packet amplitudes into `baseline_samples`, then computes `self.baseline = np.median(baseline_samples)`.
-3. **Sliding Window Classification (`WINDOW_SIZE = 20`):**
-   - `window_median = np.median(samples)`
-   - `deviation = abs(window_median - self.baseline)`
-   - `motion = np.std(samples)`
-   - **State mapping:**
-     - `deviation >= MOVEMENT_THRESHOLD` (`5.0`) -> `PERSON MOVING`
-     - `deviation >= PRESENCE_THRESHOLD` (`2.5`) -> `PERSON PRESENT`
-     - Otherwise -> `AREA EMPTY`
-   - Confidence is normalized as `min(1.0, deviation / (MOVEMENT_THRESHOLD * 1.5))`.
+### Experimental Phase Sanitization (`_sanitize_linear_phase`)
+- ESP-IDF `wifi_csi_info_t.buf` stores `int8_t` pairs in `(imaginary, real)` order.
+- Raw phase $\phi_k = \operatorname{atan2}(p_{0,k}, p_{1,k})$ is distorted by Carrier Frequency Offset (CFO) and Sampling Frequency Offset (SFO).
+- `csi_processing.py` unwraps $\phi_k$ across valid subcarrier indices and subtracts a linear least-squares fit (`slope * idx + intercept`), returning the residual phase standard deviation `phase_std`.
+- **Status:** *Experimental* — useful for research logging, not yet hardware-validated for detection.
 
 ---
 
-## 3. Multi-Node Tracking & Clustering (`collect_data.py`)
+## 2. Calibration & 4-State Heuristic Detector (`CSISignalProcessor`)
 
-`collect_data.py` coordinates observations across three fixed anchor coordinates in an `8.0m × 6.0m` room:
+### Calibration (Scientifically Justified Robust Baseline)
+1. Calibration starts on the **first valid CSI packet** (preventing missed calibration if serial connection or ESP32 boot takes longer than `CALIBRATION_SECONDS`).
+2. Finishes only once **both** `elapsed >= calibration_seconds` AND `len(baseline_samples) >= min_calibration_samples` (`15`).
+3. Computes:
+   - `baseline = median(baseline_samples)` (robust to packet spikes)
+   - `noise_sigma = 1.4826 * median(|baseline_samples - baseline|)` (MAD-based noise floor)
+   - `baseline_motion = median(rolling_window_stds)`
 
-- `ESP32-1`: `(0.5, 0.5)`
-- `ESP32-2`: `(7.5, 0.5)`
-- `ESP32-3`: `(4.0, 5.5)`
+### Outlier Guard & Adaptive Thresholds (Experimental Heuristics)
+- **Outlier Rejection:** Incoming packets deviating more than `8.0 * max(recent_mad_sigma, noise_sigma, 1.0)` from the recent window median are flagged and excluded from the sliding window (`outliers_rejected` counter).
+- **Thresholds (Configurable):**
+  - `presence_threshold = max(min_presence_threshold, 3.5 * noise_sigma)`
+  - `movement_threshold = max(min_movement_threshold, 2.5 * max(noise_sigma, baseline_motion))`
+- **4-State Decision Logic:**
+  1. `CALIBRATING`: Collecting empty-room baseline or filling initial sliding window.
+  2. `PERSON MOVING`: Temporal sliding-window `std >= movement_threshold`.
+  3. `STATIONARY PRESENCE`: `|median(window) - baseline| >= presence_threshold` (or EMA deviation `>= presence_threshold`) while temporal `std < movement_threshold`.
+  4. `AREA EMPTY`: Both deviation and temporal motion below thresholds.
 
-### Processing Pipeline (`process_people`)
+> **Why this is NOT AI/ML:** All four states come from deterministic robust statistics and configurable thresholds. Stationary presence relies on baseline stability and will drift if doors/furniture move or router AGC shifts.
 
-1. **Retention Window:** Discards observations older than `2.0` seconds (`current_time - obs["timestamp"] < 2.0`), capping each node's buffer to the latest `100` samples.
-2. **Greedy Spatial Clustering (`cluster_people`):**
-   - Iterates over all active points across nodes.
-   - Assigns each point to the nearest existing cluster centroid if Euclidean distance $\le$ `CLUSTER_DISTANCE` (`1.25` m), updating the cluster's running mean `(x, y)` and mean `energy`.
-   - Otherwise creates a new cluster.
-3. **Target Output:**
-   - Caps tracked people at `MAX_PEOPLE = 10`, assigning sequential IDs (`P01`, `P02`, ...) and setting `status` to `"MOVING"` when `energy > 20` or `"STATIONARY"` otherwise.
-4. **Weighted Position Helper (`estimate_position`):**
-   - Provides a prototype weighted centroid estimator using `weight = max(0.1, strength + 100)` across node measurements, clamped to `[0, ROOM_WIDTH]` and `[0, ROOM_HEIGHT]`.
+---
+
+## 3. Multi-Node Architecture (`collect_data.py`)
+
+Three anchor coordinates are defined in an `8.0m × 6.0m` space (`ESP32-1`, `ESP32-2`, `ESP32-3`).
+
+- **Synchronization:** `receive_csi_data()` accepts optional sender `timestamp` (used if within `±5s` of host time, else host receipt time) and `seq` (counts `dropped_seq` gaps per node).
+- **Node Health:** Nodes with no telemetry for `> 5.0s` transition to `connected: false`. Observations older than `2.0s` are expired on every write and `/api/status` read.
+- **Localization Honesty:**
+  - When nodes only send `signal` + `activity` (no `x/y`), `process_people()` only synthesizes a position if `>= 2` nodes report positive activity within the `2.0s` window using `estimate_position()` (a coarse signal-weighted anchor centroid, tagged `source: "proximity_heuristic"`).
+  - Real meter-level indoor localization requires dedicated calibration experiments (e.g., CSI fingerprinting, multi-link Fresnel attenuation tomography, or FTM/RTT ranging) and ground-truth camera/motion-capture benchmarks.

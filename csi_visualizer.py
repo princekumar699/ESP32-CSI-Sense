@@ -1,322 +1,202 @@
-import serial
-import numpy as np
-import matplotlib.pyplot as plt
+import argparse
 from collections import deque
 import time
+
+import matplotlib.pyplot as plt
+import serial
+from serial.serialutil import SerialException
+
+from csi_processing import CSISignalProcessor, parse_csi_line
+
 
 # =====================================================
 # SETTINGS
 # =====================================================
 
-COM_PORT = "COM3"       # CHANGE THIS IF NECESSARY
+COM_PORT = "COM3"       # Override via --port COMx
 BAUD_RATE = 115200
 
 GRAPH_POINTS = 400
+CALIBRATION_TIME = 15.0
+MIN_CALIBRATION_SAMPLES = 15
+WINDOW_SIZE = 20
 
-CALIBRATION_TIME = 15
-
-# Start with this value.
-# We will tune it using your real data.
+# Minimum thresholds (adapted upward if calibrated room noise is higher)
 PRESENCE_THRESHOLD = 5.0
+MOVEMENT_THRESHOLD = 1.5
+PLOT_INTERVAL_SECONDS = 0.1
 
-# =====================================================
-# SERIAL
-# =====================================================
-
-print("==============================================")
-print("       ESP32 WIFI PRESENCE DETECTOR")
-print("==============================================")
-
-print(f"Connecting to {COM_PORT}...")
-
-try:
-    ser = serial.Serial(
-        COM_PORT,
-        BAUD_RATE,
-        timeout=1
-    )
-
-except Exception as e:
-    print("ERROR connecting to ESP32:")
-    print(e)
-    input("Press Enter to exit...")
-    raise SystemExit
-
-print("ESP32 connected!")
-print()
-
-# =====================================================
-# DATA
-# =====================================================
-
-signal_history = deque(
-    maxlen=GRAPH_POINTS
-)
-
-baseline_values = []
-
-baseline = None
-
-presence_score = 0
-
-packet_count = 0
-
-start_time = time.time()
-
-# =====================================================
-# GRAPH
-# =====================================================
-
-plt.ion()
-
-fig, ax = plt.subplots(
-    figsize=(11, 6)
-)
-
-line, = ax.plot([])
-
-ax.set_xlabel("CSI Packet")
-ax.set_ylabel("CSI Amplitude")
-
-ax.grid(True)
-
-# =====================================================
-# CSI PROCESSING
-# =====================================================
 
 def process_csi(values):
-
+    """
+    Backward-compatible helper returning mean non-zero CSI amplitude from raw ints.
+    """
     if len(values) < 3:
         return None
-
-    raw = values[1:]
-
-    amplitudes = []
-
-    for i in range(
-        0,
-        len(raw) - 1,
-        2
-    ):
-
-        I = raw[i]
-        Q = raw[i + 1]
-
-        amplitude = np.sqrt(
-            I * I + Q * Q
-        )
-
-        amplitudes.append(amplitude)
-
-    if not amplitudes:
-        return None
-
-    return np.mean(amplitudes)
+    line = "CSI," + ",".join(str(int(v)) for v in values)
+    packet = parse_csi_line(line)
+    return packet.amp_mean if packet is not None else None
 
 
-# =====================================================
-# MAIN
-# =====================================================
+def run_visualizer(
+    port=COM_PORT,
+    baud=BAUD_RATE,
+    calibration_time=CALIBRATION_TIME,
+    presence_threshold=PRESENCE_THRESHOLD,
+    movement_threshold=MOVEMENT_THRESHOLD,
+    adaptive=True,
+):
+    print("==============================================")
+    print("       ESP32 WIFI PRESENCE DETECTOR")
+    print("==============================================")
+    print(f"Connecting to {port} at {baud} baud...")
 
-try:
+    try:
+        ser = serial.Serial(port, baud, timeout=0.25)
+    except SerialException as exc:
+        print(f"ERROR connecting to ESP32 on {port}: {exc}")
+        return 1
+    except Exception as exc:
+        print(f"Unexpected serial error: {exc}")
+        return 1
 
-    while True:
+    print("ESP32 connected! Waiting for CSI frames...\n")
 
-        data = ser.readline().decode(
-            "utf-8",
-            errors="ignore"
-        ).strip()
+    processor = CSISignalProcessor(
+        calibration_seconds=calibration_time,
+        min_calibration_samples=MIN_CALIBRATION_SAMPLES,
+        window_size=WINDOW_SIZE,
+        min_presence_threshold=presence_threshold,
+        min_movement_threshold=movement_threshold,
+        adaptive_thresholds=adaptive,
+    )
 
-        if not data.startswith("CSI,"):
-            continue
+    signal_history = deque(maxlen=GRAPH_POINTS)
+    last_plot_time = 0.0
+    calibration_announced = False
 
-        try:
+    plt.ion()
+    fig, ax = plt.subplots(figsize=(11, 6))
+    (line,) = ax.plot([], [], color="#00a8e8", linewidth=1.6)
+    ax.set_xlabel("CSI Packet")
+    ax.set_ylabel("CSI Mean Amplitude (non-zero subcarriers)")
+    ax.set_title("ESP32 Wi-Fi Presence | CALIBRATING")
+    ax.grid(True)
 
-            # Remove "CSI,"
-            data = data[4:]
-
-            values = [
-                int(x)
-                for x in data.split(",")
-                if x.strip()
-            ]
-
-            amplitude = process_csi(values)
-
-            if amplitude is None:
+    try:
+        while plt.fignum_exists(fig.number):
+            raw = ser.readline()
+            if not raw:
+                plt.pause(0.01)
                 continue
 
-            packet_count += 1
+            text = raw.decode("utf-8", errors="ignore").strip()
+            packet = parse_csi_line(text)
+            if packet is None:
+                continue
 
-            signal_history.append(
-                amplitude
-            )
+            state = processor.update(packet, use_mean=True)
+            signal_history.append(state.signal)
 
-            # =================================================
-            # CALIBRATION
-            # =================================================
-
-            elapsed = (
-                time.time() - start_time
-            )
-
-            if baseline is None:
-
-                baseline_values.append(
-                    amplitude
+            if state.status == "CALIBRATING":
+                remaining = max(0.0, calibration_time * (1.0 - state.calibration_progress))
+                print(
+                    f"\rCalibrating empty room... {remaining:5.1f}s "
+                    f"({state.packet_count} pkts)",
+                    end="",
+                    flush=True,
                 )
-
-                remaining = (
-                    CALIBRATION_TIME
-                    - elapsed
-                )
+            else:
+                if not calibration_announced:
+                    calibration_announced = True
+                    print(
+                        f"\n\nCalibration complete.\n"
+                        f"  Baseline = {state.baseline:.2f}\n"
+                        f"  Noise sigma (MAD) = {state.noise_floor:.2f}\n"
+                        f"  Presence threshold = {state.presence_threshold:.2f}\n"
+                        f"  Movement threshold = {state.movement_threshold:.2f}\n"
+                        f"Now enter the sensing area.\n"
+                    )
 
                 print(
-                    f"\r"
-                    f"Calibrating empty room... "
-                    f"{max(0, remaining):5.1f}s",
-                    end=""
+                    f"\rSignal: {state.signal:7.2f} | "
+                    f"Dev: {state.deviation:6.2f} | "
+                    f"Motion: {state.motion:5.2f} | "
+                    f"EMA: {state.ema_score:6.2f} | "
+                    f"{state.status:<19}",
+                    end="",
+                    flush=True,
                 )
 
-                if elapsed >= CALIBRATION_TIME:
+            now = time.time()
+            if now - last_plot_time >= PLOT_INTERVAL_SECONDS and signal_history:
+                last_plot_time = now
+                line.set_data(range(len(signal_history)), signal_history)
+                ax.set_xlim(0, max(50, len(signal_history)))
 
-                    baseline = np.median(
-                        baseline_values
-                    )
+                minimum = min(signal_history)
+                maximum = max(signal_history)
+                if minimum == maximum:
+                    minimum -= 1.0
+                    maximum += 1.0
+                margin = (maximum - minimum) * 0.2
+                ax.set_ylim(minimum - margin, maximum + margin)
+                ax.set_title(f"ESP32 Wi-Fi Presence | {state.status}")
 
-                    # Estimate natural noise
-                    deviations = np.abs(
-                        np.array(
-                            baseline_values
-                        ) - baseline
-                    )
+                fig.canvas.draw_idle()
+                fig.canvas.flush_events()
 
-                    noise = np.median(
-                        deviations
-                    )
+    except KeyboardInterrupt:
+        print("\n\nStopping...")
+    finally:
+        ser.close()
+        plt.close(fig)
+        print("\nESP32 disconnected.")
 
-                    print()
-                    print()
-                    print(
-                        f"Baseline = {baseline:.2f}"
-                    )
+    return 0
 
-                    print(
-                        f"Natural noise = {noise:.2f}"
-                    )
 
-                    print()
-                    print(
-                        "Calibration complete."
-                    )
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Real-time 2D ESP32 CSI Amplitude & Presence Visualizer"
+    )
+    parser.add_argument("--port", default=COM_PORT, help="Serial COM port (e.g. COM3)")
+    parser.add_argument("--baud", type=int, default=BAUD_RATE, help="Serial baud rate")
+    parser.add_argument(
+        "--calibration",
+        type=float,
+        default=CALIBRATION_TIME,
+        help="Empty-room calibration duration in seconds",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=PRESENCE_THRESHOLD,
+        help="Minimum presence deviation threshold",
+    )
+    parser.add_argument(
+        "--motion-threshold",
+        type=float,
+        default=MOVEMENT_THRESHOLD,
+        help="Minimum temporal std threshold for movement",
+    )
+    parser.add_argument(
+        "--fixed-thresholds",
+        action="store_true",
+        help="Use exact --threshold / --motion-threshold without noise adaptation",
+    )
+    return parser.parse_args()
 
-                    print(
-                        "Now enter the sensing area."
-                    )
 
-                continue
-
-            # =================================================
-            # DIFFERENCE FROM EMPTY ROOM
-            # =================================================
-
-            difference = abs(
-                amplitude - baseline
-            )
-
-            # Smooth the score
-            presence_score = (
-                0.9 * presence_score
-                +
-                0.1 * difference
-            )
-
-            # =================================================
-            # PRESENCE DECISION
-            # =================================================
-
-            if presence_score > PRESENCE_THRESHOLD:
-
-                status = "PERSON PRESENT"
-
-            else:
-
-                status = "AREA EMPTY"
-
-            # =================================================
-            # TERMINAL
-            # =================================================
-
-            print(
-                f"\r"
-                f"Signal: {amplitude:7.2f} | "
-                f"Difference: {difference:6.2f} | "
-                f"Score: {presence_score:6.2f} | "
-                f"{status}",
-                end=""
-            )
-
-            # =================================================
-            # GRAPH
-            # =================================================
-
-            line.set_data(
-                range(
-                    len(signal_history)
-                ),
-                signal_history
-            )
-
-            ax.set_xlim(
-                0,
-                max(
-                    50,
-                    len(signal_history)
-                )
-            )
-
-            minimum = min(
-                signal_history
-            )
-
-            maximum = max(
-                signal_history
-            )
-
-            if minimum == maximum:
-
-                minimum -= 1
-                maximum += 1
-
-            margin = (
-                maximum - minimum
-            ) * 0.2
-
-            ax.set_ylim(
-                minimum - margin,
-                maximum + margin
-            )
-
-            ax.set_title(
-                "ESP32 Wi-Fi Presence | "
-                + status
-            )
-
-            fig.canvas.draw()
-
-            fig.canvas.flush_events()
-
-        except ValueError:
-
-            continue
-
-except KeyboardInterrupt:
-
-    print("\n\nStopping...")
-
-finally:
-
-    ser.close()
-    plt.close()
-
-    print("\nESP32 disconnected.")
+if __name__ == "__main__":
+    args = parse_args()
+    raise SystemExit(
+        run_visualizer(
+            port=args.port,
+            baud=args.baud,
+            calibration_time=args.calibration,
+            presence_threshold=args.threshold,
+            movement_threshold=args.motion_threshold,
+            adaptive=not args.fixed_thresholds,
+        )
+    )
