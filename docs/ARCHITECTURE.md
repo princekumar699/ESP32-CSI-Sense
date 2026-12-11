@@ -1,6 +1,16 @@
 # System Architecture & Signal Processing
 
-This document explains the signal-processing math, calibration procedure, heuristic vs justified algorithms, and multi-node design.
+This document explains the ESP-IDF firmware pipeline, host signal-processing math, calibration procedure, heuristic vs justified algorithms, and multi-node design.
+
+---
+
+## 0. ESP-IDF Firmware Pipeline (`firmware/main/main.c`)
+
+1. `wifi_init()` initializes STA mode with `WIFI_PS_NONE` (disabling Wi-Fi power saving so CSI frames arrive consistently).
+2. `wifi_csi_init()` configures LLTF/HT-LTF/STBC capture (`wifi_csi_config_t`) and registers `wifi_csi_rx_cb()` after `esp_wifi_start()`.
+3. `wifi_csi_rx_cb()` runs inside the Wi-Fi task, copies metadata (`timestamp`, `rssi`, `noise_floor`, `channel`, `len`, `first_word_invalid`) + up to `512` bytes of CSI payload into `csi_packet_t`, and sends it to `csi_queue` with timeout `0` (dropping packets rather than stalling Wi-Fi).
+4. `csi_print_task()` prints `CSI_DATA,<node_id>,<timestamp>,...,"[b0,b1,...]"` over UART0.
+   - **Throughput note:** At `115200` baud (~11.5 KB/s), a full 384-byte CSI array formats to ~1.2 KB of ASCII text, capping serial throughput around `9–10` packets/sec before `csi_queue` drops excess frames. Higher packet rates require increasing UART baud rate (e.g. `921600` in both `sdkconfig` and `--baud`) or filtering traffic on the AP/receiver.
 
 ---
 

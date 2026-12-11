@@ -17,12 +17,17 @@ Thank you for your interest in contributing to **ESP32 CSI Sense**!
 
 ## Local Testing Tips
 
-- **Without ESP32 Hardware:**
-  - Run `python collect_data.py` and open `http://localhost:5000` to test the multi-person tracking UI and HTTP API in demo mode.
+- **Unit & Server Tests (No Hardware Required):**
+  ```bash
+  python -m unittest discover -s tests -v
+  ```
+- **Web Dashboard & HTTP API (Demo Mode):**
+  - Run `python collect_data.py` and open `http://127.0.0.1:5000` to test the multi-node tracking UI and HTTP API.
   - Send test telemetry via `POST /api/csi` (see [docs/API.md](docs/API.md)).
 - **With ESP32 Hardware:**
-  - Verify your serial port (`COM_PORT`) and baud rate (`115200`) before running `esp32_csi_dashboard.py` or `csi_visualizer.py`.
-  - Ensure your firmware emits newline-delimited `CSI,<meta>,<I0>,<Q0>,...` frames.
+  - Build and flash [firmware/main/main.c](firmware/main/main.c) (`idf.py build flash`), or use an `esp-csi` / custom `CSI,` firmware.
+  - Pass your serial port via `--port COMx` (or select it in the `esp32_csi_dashboard.py` dropdown).
+  - Verify your firmware emits newline-delimited `CSI_DATA,...` or `CSI,...` frames at `115200` baud.
 
 ## Code Guidelines
 

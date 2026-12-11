@@ -65,6 +65,14 @@ class TestCSIParser(unittest.TestCase):
         self.assertEqual(pkt.valid_subcarriers, 6)
         self.assertAlmostEqual(pkt.amp_min, 5.0, places=5)
 
+        # Verify NODE_ID 1, 2, 3 map to all three anchor IDs in collect_data.ESP32_NODES
+        for nid in (1, 2, 3):
+            p = csi_processing.parse_csi_line(
+                f'CSI_DATA,{nid},1000,-48,-95,6,12,0,"[3,4,3,4,3,4,3,4,3,4,3,4]"'
+            )
+            self.assertIsNotNone(p)
+            self.assertIn(p.node_id, collect_data.ESP32_NODES)
+
     def test_node_prefix_and_malformed_lines(self):
         line = "NODE=ESP32-2;CSI,12,3,4,3,4,3,4,3,4,3,4,3,4"
         pkt = csi_processing.parse_csi_line(line, timestamp=10.0)

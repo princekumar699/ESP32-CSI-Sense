@@ -1,8 +1,13 @@
 # Auto-detect text files and normalize line endings
 * text=auto
 
-# Python, Markdown, CSV, and config files use LF
+# Python, C/ESP-IDF, Markdown, CSV, and config files use LF
 *.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+sdkconfig.defaults text eol=lf
 *.md text eol=lf
 *.csv text eol=lf
 *.txt text eol=lf

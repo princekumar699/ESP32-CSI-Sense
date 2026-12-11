@@ -36,6 +36,7 @@ typedef struct {
 } csi_packet_t;
 
 static QueueHandle_t csi_queue;
+static volatile uint32_t csi_dropped_packets = 0;
 
 static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
 {
@@ -55,6 +56,7 @@ static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
     if (p.len > CSI_MAX_BYTES) {
         p.len = CSI_MAX_BYTES;
     }
+    p.len &= ~((uint16_t)1);
 
     memcpy(p.buf, info->buf, p.len);
 
@@ -62,17 +64,27 @@ static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
      * Do not block the Wi-Fi callback if the queue is full.
      * Dropping a sample is safer than delaying the Wi-Fi task.
      */
-    (void)xQueueSend(csi_queue, &p, 0);
+    if (xQueueSend(csi_queue, &p, 0) != pdTRUE) {
+        csi_dropped_packets++;
+    }
 }
 
 static void csi_print_task(void *arg)
 {
     csi_packet_t p;
+    uint32_t last_reported_drops = 0;
 
     printf("CSI_DATA_HEADER,node_id,timestamp,rssi,noise_floor,channel,len,first_word_invalid,data\n");
 
     while (1) {
         if (xQueueReceive(csi_queue, &p, portMAX_DELAY) == pdTRUE) {
+            uint32_t drops = csi_dropped_packets;
+            if (drops != last_reported_drops) {
+                ESP_LOGW(TAG, "CSI queue full; dropped %lu packet(s) total",
+                         (unsigned long)drops);
+                last_reported_drops = drops;
+            }
+
             printf("CSI_DATA,%d,%lu,%d,%d,%d,%u,%u,\"[",
                    NODE_ID,
                    (unsigned long)p.timestamp,
@@ -90,6 +102,7 @@ static void csi_print_task(void *arg)
             }
 
             printf("]\"\n");
+            fflush(stdout);
         }
     }
 }
@@ -138,12 +151,13 @@ static void wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
 
+    ESP_ERROR_CHECK(esp_wifi_start());
+
     /*
-     * Disable power save so CSI sampling is more stable.
+     * Disable power save after esp_wifi_start() (calling before start returns
+     * ESP_ERR_WIFI_NOT_STARTED) so CSI sampling remains steady.
      */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-
-    ESP_ERROR_CHECK(esp_wifi_start());
 
     ESP_LOGI(TAG, "Wi-Fi started");
 }
