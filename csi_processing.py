@@ -197,30 +197,47 @@ def parse_csi_line(
 
         prefix_part = text[: bracket_match.start()].rstrip('," ')
         meta_fields = [f.strip().strip('"') for f in prefix_part.split(",")]
-        # Expected esp-csi column order:
-        # 0:CSI_DATA, 1:type/seq, 2:mac, 3:rssi, 4:rate, 5:sig_mode, 6:mcs,
-        # 7:bandwidth, 8:smoothing, 9:not_sounding, 10:aggregation, 11:stbc,
-        # 12:fec_coding, 13:sgi, 14:noise_floor, 15:ampdu_cnt, 16:channel,
-        # 17:secondary_channel, 18:local_timestamp, 19:ant, 20:sig_len,
-        # 21:rx_state, 22:len, 23:first_word_invalid
-        rssi = _safe_int(meta_fields[3]) if len(meta_fields) > 3 else None
-        noise_floor = _safe_int(meta_fields[14]) if len(meta_fields) > 14 else None
-        channel = _safe_int(meta_fields[16]) if len(meta_fields) > 16 else None
-        device_ts = _safe_int(meta_fields[18]) if len(meta_fields) > 18 else None
-        csi_len = _safe_int(meta_fields[22]) if len(meta_fields) > 22 else None
-        first_word_val = _safe_int(meta_fields[23]) if len(meta_fields) > 23 else 0
-        first_word_invalid = bool(first_word_val)
 
-        # If a custom node label appears in field 1 (non-numeric, non-generic),
-        # preserve it unless NODE= was explicitly supplied.
-        if (
-            not node_match
-            and len(meta_fields) > 1
-            and meta_fields[1]
-            and not meta_fields[1].isdigit()
-            and meta_fields[1].upper() != "CSI_DATA"
-        ):
-            node_id = meta_fields[1]
+        # Detect compact 8-column firmware format (firmware/main/main.c):
+        # 0:CSI_DATA, 1:node_id, 2:timestamp, 3:rssi, 4:noise_floor,
+        # 5:channel, 6:len, 7:first_word_invalid
+        if len(meta_fields) == 8 and ":" not in meta_fields[2]:
+            raw_node = meta_fields[1]
+            if not node_match and raw_node:
+                node_id = (
+                    f"ESP32-{raw_node}" if raw_node.isdigit() else raw_node
+                )
+            device_ts = _safe_int(meta_fields[2])
+            rssi = _safe_int(meta_fields[3])
+            noise_floor = _safe_int(meta_fields[4])
+            channel = _safe_int(meta_fields[5])
+            csi_len = _safe_int(meta_fields[6])
+            first_word_invalid = bool(_safe_int(meta_fields[7]) or 0)
+        else:
+            # Expected 24-column esp-csi order:
+            # 0:CSI_DATA, 1:type/seq, 2:mac, 3:rssi, 4:rate, 5:sig_mode, 6:mcs,
+            # 7:bandwidth, 8:smoothing, 9:not_sounding, 10:aggregation, 11:stbc,
+            # 12:fec_coding, 13:sgi, 14:noise_floor, 15:ampdu_cnt, 16:channel,
+            # 17:secondary_channel, 18:local_timestamp, 19:ant, 20:sig_len,
+            # 21:rx_state, 22:len, 23:first_word_invalid
+            rssi = _safe_int(meta_fields[3]) if len(meta_fields) > 3 else None
+            noise_floor = _safe_int(meta_fields[14]) if len(meta_fields) > 14 else None
+            channel = _safe_int(meta_fields[16]) if len(meta_fields) > 16 else None
+            device_ts = _safe_int(meta_fields[18]) if len(meta_fields) > 18 else None
+            csi_len = _safe_int(meta_fields[22]) if len(meta_fields) > 22 else None
+            first_word_val = _safe_int(meta_fields[23]) if len(meta_fields) > 23 else 0
+            first_word_invalid = bool(first_word_val)
+
+            # If a custom node label appears in field 1 (non-numeric, non-generic),
+            # preserve it unless NODE= was explicitly supplied.
+            if (
+                not node_match
+                and len(meta_fields) > 1
+                and meta_fields[1]
+                and not meta_fields[1].isdigit()
+                and meta_fields[1].upper() != "CSI_DATA"
+            ):
+                node_id = meta_fields[1]
 
         return _compute_stats(
             raw_values,

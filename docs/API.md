@@ -86,15 +86,25 @@ Enables or disables the simulated 3-person demo loop (`{"enabled": true | false}
 
 Both `esp32_csi_dashboard.py`, `csi_visualizer.py`, and `record_csi_dataset.py` use `parse_csi_line()`, which accepts:
 
-### Format A — Standard Espressif `esp-csi` (`CSI_DATA,...`)
+### Format A — Firmware Compact `CSI_DATA` (`firmware/main/main.c`)
+
+At boot, the firmware prints a CSV header (`CSI_DATA_HEADER,...`, ignored by the parser) followed by 8-column packet lines:
+
+```text
+CSI_DATA,1,1234567,-45,-95,6,128,0,"[12,-4,8,15,...]"
+```
+
+Columns: `CSI_DATA, node_id, timestamp, rssi, noise_floor, channel, len, first_word_invalid, "[b0,b1,...]"`. Numeric `node_id` values (`1`, `2`, `3`) map automatically to `ESP32-1`, `ESP32-2`, `ESP32-3`.
+
+### Format B — Standard Espressif `esp-csi` (`CSI_DATA,...`)
 
 ```text
 CSI_DATA,1,24:6f:28:aa:bb:cc,-45,11,1,7,0,1,1,0,0,0,0,-95,0,6,0,1234567,0,84,0,128,0,"[12,-4,8,15,...]"
 ```
 
-Preserves `rssi`, `noise_floor`, `channel`, `local_timestamp`, `len`, and `first_word_invalid`. When `first_word_invalid` is non-zero, the first 4 bytes (2 subcarrier I/Q pairs) are discarded per ESP-IDF `wifi_csi_info_t` hardware behavior.
+Both `CSI_DATA` formats preserve `rssi`, `noise_floor`, `channel`, `device_timestamp`, `csi_len`, and `first_word_invalid`. When `first_word_invalid` is non-zero, the first 4 bytes (2 subcarrier I/Q pairs) are discarded per ESP-IDF `wifi_csi_info_t` hardware behavior.
 
-### Format B — Legacy Custom Stream (`CSI,...`)
+### Format C — Legacy Custom Stream (`CSI,...`)
 
 ```text
 CSI,<len_or_meta>,<v0>,<v1>,<v2>,<v3>,...

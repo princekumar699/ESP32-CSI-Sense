@@ -7,7 +7,7 @@
 A Python toolkit for **Wi-Fi Channel State Information (CSI)** indoor presence detection, motion sensing, multi-node aggregation, and CSI feature collection using ESP32 microcontrollers.
 
 > **Important Technical Scope:**
-> - This repository currently contains **host-side Python applications and a legacy CSV sample** (`csi_dataset.csv`). **ESP32 firmware source code (`.c` / `.ino`) is not yet included in this repository**; the Python tools are built to parse both custom `CSI,...` lines and standard Espressif `esp-csi` (`CSI_DATA,...`) serial output.
+> - The repository now includes both the **ESP-IDF firmware** ([firmware/main/main.c](firmware/main/main.c)) and the **host-side Python applications**. The firmware was audited for ESP-IDF API compatibility and parser alignment, **not** compiled or hardware-tested in this environment because no ESP-IDF toolchain or physical ESP32 was attached.
 > - Detection uses **calibrated statistical baselines** (median + MAD noise floor + sliding-window temporal standard deviation), **not** a trained AI/ML model.
 > - Single-node serial scripts (`esp32_csi_dashboard.py`, `csi_visualizer.py`) detect **room state only** (no X/Y localization). In `collect_data.py`, demo mode displays simulated targets, and live mode uses a coarse signal-weighted anchor heuristic rather than calibrated ToF/AoA localization.
 
@@ -17,7 +17,8 @@ A Python toolkit for **Wi-Fi Channel State Information (CSI)** indoor presence d
 
 | Component / Capability | Status | Notes |
 | --- | --- | --- |
-| `CSI,` & `CSI_DATA,` serial parser + `first_word_invalid` & null-subcarrier filtering | **Implemented and tested (unit tests)** | Verified with synthetic frames in `tests/test_csi_sense.py`; not yet tested on physical ESP32 hardware |
+| ESP32-IDF station CSI firmware (`firmware/main/main.c`) | **Implemented but not hardware-tested** | Classic ESP32 (`WIFI_PS_NONE`, FreeRTOS queue, 8-column `CSI_DATA` output) with `sdkconfig.defaults`; needs `idf.py build flash` on hardware |
+| `CSI,` & `CSI_DATA,` serial parser + `first_word_invalid` & null-subcarrier filtering | **Implemented and tested (unit tests)** | Parses `firmware/` 8-column `CSI_DATA`, 24-column `esp-csi`, and legacy `CSI,` frames in `tests/test_csi_sense.py` |
 | Calibrated 4-state detector (`CALIBRATING`, `AREA EMPTY`, `STATIONARY PRESENCE`, `PERSON MOVING`) | **Implemented and tested (unit tests)** | Median + MAD noise floor + sliding-window std; requires hardware threshold validation |
 | 3D Tkinter desktop dashboard (`esp32_csi_dashboard.py`) | **Implemented but not hardware-tested** | Live metrics, COM port selector, and safe thread reconnect fixed; symbolic link-zone indicator only |
 | 2D Matplotlib serial visualizer (`csi_visualizer.py`) | **Implemented but not hardware-tested** | Throttled 10 Hz redraws + CLI flags; no hardware test performed in this environment |
@@ -25,7 +26,7 @@ A Python toolkit for **Wi-Fi Channel State Information (CSI)** indoor presence d
 | Reproducible CSV logger & HTTP bridge (`record_csi_dataset.py`) | **Implemented but not hardware-tested** | Logs timestamps, `session_id`, RF metadata, non-zero subcarrier stats, and forwards to `/api/csi` |
 | Linear phase sanitization (`phase_std` in `csi_processing.py`) | **Experimental** | Linear CFO/SFO slope removal across subcarriers; unverified on real ESP32 packets |
 | Multi-node 2D proximity centroid (`estimate_position` in `collect_data.py`) | **Experimental** | Coarse anchor-weighted centroid when 2+ nodes report activity; not calibrated indoor localization |
-| ESP32 firmware (`esp-csi` / Arduino) & ML classifier training pipeline | **Planned** | Next stage after collecting multi-session labeled hardware data |
+| Multi-session ML classifier training pipeline | **Planned** | Next stage after collecting multi-session labeled hardware data with `record_csi_dataset.py` |
 
 ---
 
@@ -41,6 +42,13 @@ ESP32_CSI/
 │   ├── API.md                     # HTTP REST API & Serial CSI/CSI_DATA protocol
 │   ├── ARCHITECTURE.md            # Signal processing, calibration & multi-node design
 │   └── DATASET.md                 # csi_dataset.csv audit findings & ML requirements
+├── firmware/
+│   ├── main/
+│   │   ├── CMakeLists.txt
+│   │   └── main.c                 # ESP-IDF Wi-Fi CSI station firmware (NODE_ID 1..3)
+│   ├── CMakeLists.txt
+│   ├── README.md                  # ESP-IDF build & flash instructions
+│   └── sdkconfig.defaults         # Enables CONFIG_ESP_WIFI_CSI_ENABLED=y & 115200 baud
 ├── tests/
 │   └── test_csi_sense.py          # Non-hardware unit & HTTP API integration tests
 ├── .gitattributes                 # Line-ending normalization rules
@@ -95,12 +103,19 @@ flowchart LR
 - Place the router/transmitter and ESP32 receiver **2 m to 6 m apart** with a clear line-of-sight across the monitored zone.
 - Keep nodes mounted rigidly (vibration or moving antennas alters CSI baselines).
 
-### Compatible Firmware Output
-This repository does not ship C firmware binaries yet. Flash either:
-- **Espressif official [`espressif/esp-csi`](https://github.com/espressif/esp-csi)** (`examples/get-started/csi_recv` or `csi_recv_router`), which outputs standard `CSI_DATA,...` lines, **or**
-- A custom ESP-IDF / Arduino `esp_wifi_set_csi_rx_cb()` sketch emitting `CSI,<len>,<i0>,<q0>,...` lines at `115200` baud.
+### Firmware Build & Upload (ESP-IDF)
 
-See [docs/API.md](docs/API.md) for the exact field specification.
+1. Open [firmware/main/main.c](firmware/main/main.c) and configure `WIFI_SSID`, `WIFI_PASSWORD`, and `NODE_ID` (`1`, `2`, or `3`).
+2. Build and flash using ESP-IDF (`firmware/sdkconfig.defaults` enables `CONFIG_ESP_WIFI_CSI_ENABLED=y` at `115200` baud):
+
+   ```bash
+   cd firmware
+   idf.py set-target esp32
+   idf.py build
+   idf.py -p COM3 flash monitor
+   ```
+
+3. Press `Ctrl+]` to exit the monitor before running the Python scripts on the same serial port. See [firmware/README.md](firmware/README.md) and [docs/API.md](docs/API.md) for the exact serial schema.
 
 ---
 
@@ -207,9 +222,9 @@ python -m unittest discover -s tests -v
 
 ## Roadmap
 
-1. **Stage 1 (Next):** Add an `esp-csi` compatible ESP32 firmware directory (`firmware/`) and perform physical empty/stationary/moving hardware validation at `115200` baud.
+1. **Stage 1 (Next):** Flash [firmware/main/main.c](firmware/main/main.c) on physical ESP32 hardware and validate empty/stationary/moving threshold margins at `115200` baud.
 2. **Stage 2:** Collect multi-session, multi-day datasets using `record_csi_dataset.py` across distinct rooms and evaluate models with **session-grouped cross-validation**.
-3. **Stage 3:** Deploy 3 synchronized ESP32 nodes streaming via `record_csi_dataset.py` (or direct HTTP/UDP) and benchmark calibrated RSSI/CSI fingerprinting vs proximity heuristics.
+3. **Stage 3:** Deploy 3 synchronized ESP32 nodes (`NODE_ID 1..3`) streaming via `record_csi_dataset.py` (or direct HTTP/UDP) and benchmark calibrated RSSI/CSI fingerprinting vs proximity heuristics.
 
 ---
 

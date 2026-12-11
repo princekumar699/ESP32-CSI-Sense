@@ -44,6 +44,27 @@ class TestCSIParser(unittest.TestCase):
         self.assertEqual(pkt.valid_subcarriers, 6)
         self.assertAlmostEqual(pkt.amp_median, 10.0, places=5)
 
+    def test_compact_firmware_csi_data_format(self):
+        # 8-column format emitted by firmware/main/main.c:
+        # CSI_DATA,<node_id>,<timestamp>,<rssi>,<noise_floor>,<channel>,<len>,<first_word_invalid>,"[...]"
+        header = "CSI_DATA_HEADER,node_id,timestamp,rssi,noise_floor,channel,len,first_word_invalid,data"
+        self.assertIsNone(csi_processing.parse_csi_line(header))
+
+        line = 'CSI_DATA,2,456789,-51,-94,11,16,1,"[999,999,999,999,3,4,6,8,5,12,8,15,9,12,12,16]"'
+        pkt = csi_processing.parse_csi_line(line, timestamp=300.0)
+        self.assertIsNotNone(pkt)
+        self.assertEqual(pkt.format_type, "CSI_DATA")
+        self.assertEqual(pkt.node_id, "ESP32-2")
+        self.assertEqual(pkt.device_timestamp, 456789)
+        self.assertEqual(pkt.rssi, -51)
+        self.assertEqual(pkt.noise_floor, -94)
+        self.assertEqual(pkt.channel, 11)
+        self.assertEqual(pkt.csi_len, 16)
+        self.assertTrue(pkt.first_word_invalid)
+        # First 2 pairs discarded due to first_word_invalid=1; remaining 6 pairs have min amp 5.0
+        self.assertEqual(pkt.valid_subcarriers, 6)
+        self.assertAlmostEqual(pkt.amp_min, 5.0, places=5)
+
     def test_node_prefix_and_malformed_lines(self):
         line = "NODE=ESP32-2;CSI,12,3,4,3,4,3,4,3,4,3,4,3,4"
         pkt = csi_processing.parse_csi_line(line, timestamp=10.0)

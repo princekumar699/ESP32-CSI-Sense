@@ -1,0 +1,5 @@
+# Enable Wi-Fi Channel State Information (CSI) in ESP-IDF
+CONFIG_ESP_WIFI_CSI_ENABLED=y
+
+# Match host Python serial readers (115200 baud)
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
